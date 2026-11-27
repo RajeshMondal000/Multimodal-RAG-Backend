@@ -36,6 +36,16 @@ export class QdrantService {
     this.collection = collection;
   }
 
+  async isAvailable(): Promise<boolean> {
+    try {
+      await this.client.getCollections();
+      return true;
+    } catch (error) {
+      console.error("Qdrant availability check failed:", error);
+      return false;
+    }
+  }
+
   async ensureCollection(vectorSize: number): Promise<void> {
     const collections = await this.client.getCollections();
 
@@ -72,7 +82,7 @@ export class QdrantService {
         fileName: chunk.fileName,
         uploadedAt: chunk.uploadedAt,
         page: chunk.page,
-        
+
         title: chunk.title,
         index: chunk.index,
         text: chunk.text,
@@ -183,6 +193,16 @@ export class QdrantService {
       filter: {},
     });
   }
+
+
+  async collectionExists(): Promise<boolean> {
+    const response = await this.client.getCollections();
+
+    return response.collections.some(
+      (collection) => collection.name === this.collection
+    );
+  }
+
 
 
 }

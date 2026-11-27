@@ -124,6 +124,27 @@ upload.post("/", async (c) => {
 
     const fileName = file.name;
 
+    const qdrant = new QdrantService(
+      QDRANT_URL,
+      COLLECTION_NAME,
+      c.env.QDRANT_API_KEY
+    );
+
+    if (!(await qdrant.isAvailable())) {
+      return c.json(
+        {
+          success: false,
+          error: {
+            code: "QDRANT_UNAVAILABLE",
+            title: "Vector database unavailable",
+            message:
+              "The vector database is currently unavailable. Please try again later.",
+          },
+        },
+        503
+      );
+    }
+
     const documentId = randomUUID();
     const jobId = randomUUID();
     const uploadedAt = new Date().toISOString();
@@ -140,12 +161,6 @@ upload.post("/", async (c) => {
     );
 
     /* ---------- Services ---------- */
-
-    const qdrant = new QdrantService(
-      QDRANT_URL,
-      COLLECTION_NAME,
-      c.env.QDRANT_API_KEY
-    );
 
     const gemini = new GeminiService(
       c.env.GEMINI_API_KEY

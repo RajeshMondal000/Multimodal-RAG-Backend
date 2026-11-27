@@ -60,6 +60,22 @@ documents.delete("/:documentId", async (c) => {
             COLLECTION_NAME,
             c.env.QDRANT_API_KEY
         );
+
+        if (!(await qdrant.isAvailable())) {
+            return c.json(
+                {
+                    success: false,
+                    error: {
+                        code: "QDRANT_UNAVAILABLE",
+                        title: "Vector database unavailable",
+                        message:
+                            "The vector database is currently unavailable. Please try again later.",
+                    },
+                },
+                503
+            );
+        }
+
         const documentStore = new DocumentStore(c.env.DOCUMENTS);
 
         await qdrant.deleteDocument(documentId);
@@ -92,6 +108,22 @@ documents.delete("/", async (c) => {
             COLLECTION_NAME,
             c.env.QDRANT_API_KEY
         );
+
+        if (!(await qdrant.isAvailable())) {
+            return c.json(
+                {
+                    success: false,
+                    error: {
+                        code: "QDRANT_UNAVAILABLE",
+                        title: "Vector database unavailable",
+                        message:
+                            "The vector database is currently unavailable. Please try again later.",
+                    },
+                },
+                503
+            );
+        }
+
         const documentStore = new DocumentStore(c.env.DOCUMENTS);
 
         await qdrant.deleteAllDocuments();

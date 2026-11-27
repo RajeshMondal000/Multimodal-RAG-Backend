@@ -4,6 +4,7 @@ import upload from "./routes/upload";
 import chat from "./routes/chat";
 import documents from "./routes/documents";
 import { cleanupExpiredDocuments } from "./services/cleanup";
+import { runQdrantKeepAlive } from "./services/QdrantKeepAlive";
 
 type Bindings = {
   GEMINI_API_KEY: string;
@@ -48,18 +49,33 @@ app.route("/upload", upload);
 app.route("/chat", chat);
 app.route("/documents", documents);
 
-export default {
 
+export default {
   fetch: app.fetch,
-  
+
   async scheduled(
-    _event: ScheduledEvent,
+    event: ScheduledEvent,
     env: Bindings,
     ctx: ExecutionContext
   ) {
 
-    ctx.waitUntil(cleanupExpiredDocuments(env));
+    // Run document cleanup every hour.
+    if (event.cron === "0 * * * *") {
+      ctx.waitUntil(
+        cleanupExpiredDocuments(env).catch((error) => {
+          console.error("[Scheduled Cleanup] Failed:", error);
+        })
+      );
+    }
+
+    // Run Qdrant keep-alive once every day.
+    if (event.cron === "0 3 * * *") {
+      ctx.waitUntil(
+        runQdrantKeepAlive(env.QDRANT_API_KEY).catch((error) => {
+          console.error("[Qdrant KeepAlive] Failed:", error);
+        })
+      );
+    }
 
   },
-
 };

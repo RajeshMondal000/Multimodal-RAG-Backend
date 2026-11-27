@@ -1,4 +1,4 @@
-export const QDRANT_URL = "https://a0b4af8d-028d-4c94-aefe-418ff9486552.us-west-1-0.aws.cloud.qdrant.io";
+export const QDRANT_URL = "https://0fa66569-e8ec-422f-9548-211ebcc3ef1e.ap-northeast-2-0.aws.cloud.qdrant.io";
 
 export const COLLECTION_NAME = "rag-pdf";
 
