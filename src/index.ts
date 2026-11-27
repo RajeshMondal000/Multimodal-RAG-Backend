@@ -5,6 +5,7 @@ import chat from "./routes/chat";
 import documents from "./routes/documents";
 import { cleanupExpiredDocuments } from "./services/cleanup";
 import { runQdrantKeepAlive } from "./services/QdrantKeepAlive";
+import health from "./routes/health";
 
 type Bindings = {
   GEMINI_API_KEY: string;
@@ -48,6 +49,8 @@ app.get("/", (c) => {
 app.route("/upload", upload);
 app.route("/chat", chat);
 app.route("/documents", documents);
+app.route("/health", health);
+
 
 
 export default {

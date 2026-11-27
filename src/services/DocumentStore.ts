@@ -13,6 +13,7 @@ export interface DocumentMetadata {
 	fileName: string;
 	uploadedAt: string;
 	indexed: boolean;
+	chunks?: number;
 }
 
 export class DocumentStore {
@@ -29,7 +30,16 @@ export class DocumentStore {
 	async saveMetadata(metadata: DocumentMetadata): Promise<void> {
 		await this.documents.put(
 			this.metadataKey(metadata.documentId),
-			JSON.stringify(metadata)
+			JSON.stringify(metadata),
+			{
+				metadata: {
+					documentId: metadata.documentId,
+					fileName: metadata.fileName,
+					uploadedAt: metadata.uploadedAt,
+					indexed: metadata.indexed,
+					chunks: metadata.chunks ?? 0,
+				},
+			}
 		);
 	}
 
@@ -70,31 +80,45 @@ export class DocumentStore {
 	}
 
 	async listDocuments(): Promise<DocumentInfo[]> {
-		const list = await this.documents.list();
-		const documents = list.keys.filter((key) => !key.name.endsWith(":chunks"));
+		const list = await this.documents.list<DocumentMetadata>({
+			limit: 1000,
+		});
+
+		const documents = list.keys.filter(
+			(key) => !key.name.endsWith(":chunks")
+		);
 
 		const results = await Promise.all(
 			documents.map(async (key) => {
-				const value = await this.documents.get(key.name);
+				let metadata = key.metadata;
 
-				if (!value) {
-					return null;
+				// Backward compatibility for previously saved documents.
+				if (!metadata?.documentId) {
+					const value = await this.documents.get(key.name);
+
+					if (!value) return null;
+
+					metadata = JSON.parse(value) as DocumentMetadata;
 				}
 
-				const metadata = JSON.parse(value) as DocumentMetadata;
-				const chunks = await this.getChunks(metadata.documentId);
+				const chunkCount =
+					typeof metadata.chunks === "number"
+						? metadata.chunks
+						: (await this.getChunks(metadata.documentId)).length;
 
 				return {
 					documentId: metadata.documentId,
 					fileName: metadata.fileName,
 					uploadedAt: metadata.uploadedAt,
 					indexed: metadata.indexed,
-					chunks: chunks.length,
+					chunks: chunkCount,
 				};
 			})
 		);
 
-		return results.filter((document): document is DocumentInfo => document !== null);
+		return results.filter(
+			(doc): doc is DocumentInfo => doc !== null
+		);
 	}
 
 	async markIndexed(

@@ -206,6 +206,7 @@ upload.post("/", async (c) => {
             fileName,
             uploadedAt,
             indexed: false,
+            chunks: chunks.length,
           });
 
           await reporter.update({

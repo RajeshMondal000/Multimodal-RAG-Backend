@@ -4,7 +4,7 @@ A serverless Retrieval-Augmented Generation (RAG) backend built with **Cloudflar
 
 The backend provides APIs for document ingestion, semantic search, multimodal processing, and conversational question answering over uploaded documents and images.
 
-https://multimodal-rag.pages.dev/  -(Free tier Qdrant Cloud clusters automatically suspend after 1 week of complete inactivity.)
+## Live app:** <https://multimodal-rag.pages.dev>  
 
 ---
 

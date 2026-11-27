@@ -29,6 +29,7 @@ export class GeminiService {
     return embedding;
   }
 
+
   async createEmbeddings(texts: string[]): Promise<number[][]> {
     const response = await this.client.models.embedContent({
       model: EMBEDDING_MODEL,
@@ -37,14 +38,35 @@ export class GeminiService {
       })) as any,
     });
 
-    const embeddings = response.embeddings?.map((embedding) => embedding.values);
+    const rawEmbeddings = response.embeddings;
 
-    if (!embeddings?.length) {
+    if (!rawEmbeddings?.length) {
       throw new Error("Failed to generate embeddings.");
+    }
+
+    const embeddings: number[][] = rawEmbeddings.map(
+      (embedding, index) => {
+        const values = embedding.values;
+
+        if (!values || values.length === 0) {
+          throw new Error(
+            `Embedding generation failed for input ${index}.`
+          );
+        }
+
+        return values;
+      }
+    );
+
+    if (embeddings.length !== texts.length) {
+      throw new Error(
+        `Embedding count mismatch: expected ${texts.length}, received ${embeddings.length}.`
+      );
     }
 
     return embeddings;
   }
+
 
 
   async generateAnswer(prompt: string): Promise<string> {
