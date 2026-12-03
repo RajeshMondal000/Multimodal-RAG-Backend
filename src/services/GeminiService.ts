@@ -448,6 +448,119 @@ export class GeminiService {
     return answer;
   }
 
+  private async analyzeImageWithGroq(file: File): Promise<string> {
+    if (!this.groqApiKey) {
+      throw new Error("GROQ_API_KEY is not configured.");
+    }
+
+    const bytes = new Uint8Array(
+      await file.arrayBuffer()
+    );
+
+    const imageBase64 = uint8ArrayToBase64(bytes);
+
+    const prompt = `
+                  You are preparing an image for a Retrieval-Augmented Generation system.
+
+                  Extract all useful information from the image.
+
+                  Include:
+                  - Visible text and OCR
+                  - Tables, charts, and graphs
+                  - Diagrams and flowcharts
+                  - UI components
+                  - Important numbers and labels
+                  - Captions and relationships
+
+                  Return a detailed structured textual description suitable for semantic search.
+                  `;
+
+    let response: Response;
+
+    try {
+      response = await fetch(
+        "https://api.groq.com/openai/v1/chat/completions",
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${this.groqApiKey}`,
+          },
+          body: JSON.stringify({
+            model: CHAT_FALLBACK_MODEL,
+            messages: [
+              {
+                role: "user",
+                content: [
+                  {
+                    type: "text",
+                    text: prompt,
+                  },
+                  {
+                    type: "image_url",
+                    image_url: {
+                      url: `data:${file.type};base64,${imageBase64}`,
+                    },
+                  },
+                ],
+              },
+            ],
+            temperature: 0.2,
+            max_completion_tokens: 8192,
+            stream: false,
+          }),
+          signal: AbortSignal.timeout(120000),
+        }
+      );
+    } catch (error) {
+      throw new Error(
+        `Groq image request failed: ${error instanceof Error ? error.message : String(error)
+        }`
+      );
+    }
+
+    const payload: unknown = await response.json().catch(() => null);
+
+    const root =
+      typeof payload === "object" && payload !== null
+        ? payload as Record<string, unknown>
+        : {};
+
+    const providerError =
+      typeof root.error === "object" && root.error !== null
+        ? root.error as Record<string, unknown>
+        : {};
+
+    if (!response.ok) {
+      const message =
+        typeof providerError.message === "string"
+          ? providerError.message
+          : `HTTP ${response.status}`;
+
+      throw new Error(
+        `Groq image analysis failed (${response.status}): ${message}`
+      );
+    }
+
+    const result = payload as {
+      choices?: Array<{
+        message?: {
+          content?: string | null;
+        };
+      }>;
+    };
+
+    const answer =
+      result.choices?.[0]?.message?.content?.trim();
+
+    if (!answer) {
+      throw new Error("Groq returned an empty image description.");
+    }
+
+    return answer;
+  }
+
+
 
   async generateAnswer(
     prompt: string
@@ -548,46 +661,94 @@ export class GeminiService {
   // ------------------------------------------------
 
   async analyzeImage(file: File): Promise<string> {
-    return this.execute(
-      "image_analysis",
-      CHAT_MODEL,
-      async () => {
-        const bytes = new Uint8Array(
-          await file.arrayBuffer()
-        );
+    try {
+      return await this.execute(
+        "image_analysis",
+        CHAT_MODEL,
+        async () => {
+          const bytes = new Uint8Array(
+            await file.arrayBuffer()
+          );
 
-        const response =
-          await this.client.models.generateContent({
-            model: CHAT_MODEL,
-
-            contents: [
-              {
-                inlineData: {
-                  mimeType: file.type,
-                  data: uint8ArrayToBase64(bytes),
+          const response =
+            await this.client.models.generateContent({
+              model: CHAT_MODEL,
+              contents: [
+                {
+                  inlineData: {
+                    mimeType: file.type,
+                    data: uint8ArrayToBase64(bytes),
+                  },
                 },
-              },
-              {
-                text: `
-You are preparing an image for a Retrieval-Augmented Generation system.
+                {
+                  text: `
+                        You are preparing an image for a Retrieval-Augmented Generation system.
 
-Extract all useful information, including:
+                        Extract:
+                        - Visible text and OCR
+                        - Tables, charts and graphs
+                        - Diagrams and flowcharts
+                        - UI components
+                        - Important numbers and labels
+                        - Captions and relationships
 
-- Visible text and OCR
-- Tables, charts, and graphs
-- Diagrams and flowcharts
-- UI components
-- Important numbers and labels
-- Captions and relationships
+                        Return a detailed structured textual description suitable for semantic search.
+                        `,
+                },
+              ],
+            });
 
-Return only a structured textual description suitable for semantic search.
-`,
-              },
-            ],
-          });
+          const answer = response.text?.trim();
 
-        return response.text ?? "";
+          if (!answer) {
+            throw new Error("Gemini returned an empty image description.");
+          }
+
+          return answer;
+        }
+      );
+
+    } catch (error) {
+      if (
+        !(error instanceof GeminiOperationError) ||
+        !this.shouldFallback(error)
+      ) {
+        throw error;
       }
-    );
+
+      console.warn(
+        "[AI] Gemini image analysis failed. Activating Groq vision fallback.",
+        {
+          model: CHAT_MODEL,
+          fallbackModel: CHAT_FALLBACK_MODEL,
+          status: error.httpStatus,
+        }
+      );
+
+      try {
+        return await this.analyzeImageWithGroq(file);
+
+      } catch (fallbackError) {
+        throw new GeminiFallbackError(
+          error,
+          {
+            provider: "Groq",
+            model: CHAT_FALLBACK_MODEL,
+            httpStatus:
+              typeof fallbackError === "object" &&
+                fallbackError !== null &&
+                "status" in fallbackError
+                ? Number(
+                  (fallbackError as { status: number }).status
+                )
+                : undefined,
+            message:
+              fallbackError instanceof Error
+                ? fallbackError.message
+                : String(fallbackError),
+          }
+        );
+      }
+    }
   }
 }
