@@ -18,6 +18,7 @@ import {
 
 type Bindings = {
   GEMINI_API_KEY: string;
+  GROQ_API_KEY: string;
   QDRANT_API_KEY: string;
   UPLOAD_JOBS: KVNamespace;
   RATE_LIMITS: KVNamespace;
@@ -163,6 +164,7 @@ upload.post("/", async (c) => {
     /* ---------- Services ---------- */
     const gemini = new GeminiService(
       c.env.GEMINI_API_KEY,
+      c.env.GROQ_API_KEY
     );
 
     const documentStore = new DocumentStore(c.env.DOCUMENTS);

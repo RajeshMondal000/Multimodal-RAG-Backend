@@ -9,6 +9,7 @@ import health from "./routes/health";
 
 type Bindings = {
   GEMINI_API_KEY: string;
+  GROQ_API_KEY: string;
   QDRANT_API_KEY: string;
   UPLOAD_JOBS: KVNamespace;
   RATE_LIMITS: KVNamespace;

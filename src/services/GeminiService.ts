@@ -7,6 +7,7 @@ import {
   EMBEDDING_MODEL,
 } from "../config";
 
+const GROQ_MAX_COMPLETION_TOKENS = 768;
 
 export interface GeminiGenerationInfo {
   primaryProvider: "Gemini";
@@ -72,18 +73,33 @@ export interface FallbackProviderFailure {
 }
 
 export class GeminiFallbackError extends Error {
+  readonly operation: string;
   readonly primaryFailure: GeminiOperationError;
   readonly fallbackFailure: FallbackProviderFailure;
 
   constructor(
+    operation: string,
     primaryFailure: GeminiOperationError,
     fallbackFailure: FallbackProviderFailure
   ) {
+    const primaryStatus = primaryFailure.httpStatus
+      ? `HTTP ${primaryFailure.httpStatus}`
+      : "No HTTP status";
+
+    const fallbackStatus = fallbackFailure.httpStatus
+      ? `HTTP ${fallbackFailure.httpStatus}`
+      : "No HTTP status";
+
     super(
-      `Both answer providers failed. Gemini: ${primaryFailure.model}. ${fallbackFailure.provider}: ${fallbackFailure.model}.`
+      `${operation} failed on both providers. ` +
+      `Gemini (${primaryFailure.model}, ${primaryStatus}): ` +
+      `${primaryFailure.message}. ` +
+      `Groq (${fallbackFailure.model}, ${fallbackStatus}): ` +
+      `${fallbackFailure.message}`
     );
 
     this.name = "GeminiFallbackError";
+    this.operation = operation;
     this.primaryFailure = primaryFailure;
     this.fallbackFailure = fallbackFailure;
 
@@ -158,6 +174,41 @@ function extractProviderError(error: unknown): {
   };
 }
 
+function resolveImageMimeType(file: File): string {
+  const supported = [
+    "image/png",
+    "image/jpeg",
+    "image/webp",
+  ];
+
+  const browserType = file.type.toLowerCase();
+
+  if (supported.includes(browserType)) {
+    return browserType;
+  }
+
+  const extension = file.name
+    .split(".")
+    .pop()
+    ?.toLowerCase();
+
+  const mimeByExtension: Record<string, string> = {
+    png: "image/png",
+    jpg: "image/jpeg",
+    jpeg: "image/jpeg",
+    webp: "image/webp",
+  };
+
+  const resolved = mimeByExtension[extension ?? ""];
+
+  if (!resolved) {
+    throw new Error(
+      `Unsupported image MIME type: ${file.type || "unknown"}`
+    );
+  }
+
+  return resolved;
+}
 
 export class GeminiService {
   private client: GoogleGenAI;
@@ -387,8 +438,12 @@ export class GeminiService {
             },
           ],
 
+          reasoning_effort: "none",
           temperature: 0.6,
-          max_completion_tokens: 8192,
+          top_p: 0.8,
+
+          max_completion_tokens: GROQ_MAX_COMPLETION_TOKENS,
+
           stream: false,
         }),
 
@@ -453,6 +508,8 @@ export class GeminiService {
       throw new Error("GROQ_API_KEY is not configured.");
     }
 
+    const mimeType = resolveImageMimeType(file);
+
     const bytes = new Uint8Array(
       await file.arrayBuffer()
     );
@@ -465,12 +522,12 @@ export class GeminiService {
                   Extract all useful information from the image.
 
                   Include:
-                  - Visible text and OCR
-                  - Tables, charts, and graphs
-                  - Diagrams and flowcharts
-                  - UI components
-                  - Important numbers and labels
-                  - Captions and relationships
+- Visible text and OCR
+- Tables, charts, and graphs
+- Diagrams and flowcharts
+- UI components
+- Important numbers and labels
+- Captions and relationships
 
                   Return a detailed structured textual description suitable for semantic search.
                   `;
@@ -488,25 +545,42 @@ export class GeminiService {
           },
           body: JSON.stringify({
             model: CHAT_FALLBACK_MODEL,
+
             messages: [
               {
                 role: "user",
                 content: [
                   {
                     type: "text",
-                    text: prompt,
+                    text: `
+Analyze this image for a document RAG system.
+
+Extract:
+- All important visible text (OCR).
+- Tables, charts and diagrams.
+- Important numbers, labels and captions.
+- Relationships and key visual information.
+
+Return a concise, structured description.
+Prioritize accurate information over lengthy explanations.
+`,
                   },
                   {
                     type: "image_url",
                     image_url: {
-                      url: `data:${file.type};base64,${imageBase64}`,
+                      url: `data:${mimeType};base64,${imageBase64}`,
                     },
                   },
                 ],
               },
             ],
-            temperature: 0.2,
-            max_completion_tokens: 8192,
+
+            reasoning_effort: "none",
+            temperature: 0.6,
+            top_p: 0.8,
+
+            max_completion_tokens: GROQ_MAX_COMPLETION_TOKENS,
+
             stream: false,
           }),
           signal: AbortSignal.timeout(120000),
@@ -648,6 +722,7 @@ export class GeminiService {
         );
 
         throw new GeminiFallbackError(
+          "answer_generation",
           primaryFailure,
           groqFailure
         );
@@ -661,6 +736,8 @@ export class GeminiService {
   // ------------------------------------------------
 
   async analyzeImage(file: File): Promise<string> {
+    const mimeType = resolveImageMimeType(file);
+
     try {
       return await this.execute(
         "image_analysis",
@@ -676,7 +753,7 @@ export class GeminiService {
               contents: [
                 {
                   inlineData: {
-                    mimeType: file.type,
+                    mimeType,
                     data: uint8ArrayToBase64(bytes),
                   },
                 },
@@ -685,12 +762,12 @@ export class GeminiService {
                         You are preparing an image for a Retrieval-Augmented Generation system.
 
                         Extract:
-                        - Visible text and OCR
-                        - Tables, charts and graphs
-                        - Diagrams and flowcharts
-                        - UI components
-                        - Important numbers and labels
-                        - Captions and relationships
+- Visible text and OCR
+- Tables, charts and graphs
+- Diagrams and flowcharts
+- UI components
+- Important numbers and labels
+- Captions and relationships
 
                         Return a detailed structured textual description suitable for semantic search.
                         `,
@@ -730,6 +807,7 @@ export class GeminiService {
 
       } catch (fallbackError) {
         throw new GeminiFallbackError(
+          "image_analysis",
           error,
           {
             provider: "Groq",
@@ -737,9 +815,9 @@ export class GeminiService {
             httpStatus:
               typeof fallbackError === "object" &&
                 fallbackError !== null &&
-                "status" in fallbackError
+                "httpStatus" in fallbackError
                 ? Number(
-                  (fallbackError as { status: number }).status
+                  (fallbackError as { httpStatus: number }).httpStatus
                 )
                 : undefined,
             message:
