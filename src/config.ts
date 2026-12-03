@@ -6,7 +6,7 @@ export const VECTOR_SIZE = 3072;
 
 export const EMBEDDING_MODEL = "gemini-embedding-2";
 
-export const CHAT_MODEL = "gemini-3.6-flash";
+export const CHAT_MODEL = "gemini-3.1-flash-lite";
 
 export const TOP_K = 5;
 
