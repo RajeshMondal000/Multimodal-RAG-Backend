@@ -161,9 +161,8 @@ upload.post("/", async (c) => {
     );
 
     /* ---------- Services ---------- */
-
     const gemini = new GeminiService(
-      c.env.GEMINI_API_KEY
+      c.env.GEMINI_API_KEY,
     );
 
     const documentStore = new DocumentStore(c.env.DOCUMENTS);

@@ -1,128 +1,593 @@
 import { uint8ArrayToBase64 } from "../utils/base64";
 import { GoogleGenAI } from "@google/genai";
+
 import {
   CHAT_MODEL,
+  CHAT_FALLBACK_MODEL,
   EMBEDDING_MODEL,
 } from "../config";
 
+
+export interface GeminiGenerationInfo {
+  primaryProvider: "Gemini";
+  primaryModel: string;
+
+  modelProvider: "Gemini" | "Groq";
+  modelUsed: string;
+
+  fallbackUsed: boolean;
+
+  fallbackReason?: {
+    httpStatus?: number;
+    providerStatus?: string;
+    message: string;
+  };
+}
+
+
+
+export interface GeneratedAnswer {
+  answer: string;
+  generation: GeminiGenerationInfo;
+}
+
+
+export class GeminiOperationError extends Error {
+  readonly operation: string;
+  readonly model: string;
+  readonly httpStatus?: number;
+  readonly providerStatus?: string;
+
+  constructor(
+    operation: string,
+    model: string,
+    details: {
+      httpStatus?: number;
+      providerStatus?: string;
+      message: string;
+    }
+  ) {
+    super(details.message);
+
+    this.name = "GeminiOperationError";
+    this.operation = operation;
+    this.model = model;
+    this.httpStatus = details.httpStatus;
+    this.providerStatus = details.providerStatus;
+
+    Object.setPrototypeOf(
+      this,
+      GeminiOperationError.prototype
+    );
+  }
+}
+
+
+export interface FallbackProviderFailure {
+  provider: string;
+  model: string;
+  httpStatus?: number;
+  providerStatus?: string;
+  message: string;
+}
+
+export class GeminiFallbackError extends Error {
+  readonly primaryFailure: GeminiOperationError;
+  readonly fallbackFailure: FallbackProviderFailure;
+
+  constructor(
+    primaryFailure: GeminiOperationError,
+    fallbackFailure: FallbackProviderFailure
+  ) {
+    super(
+      `Both answer providers failed. Gemini: ${primaryFailure.model}. ${fallbackFailure.provider}: ${fallbackFailure.model}.`
+    );
+
+    this.name = "GeminiFallbackError";
+    this.primaryFailure = primaryFailure;
+    this.fallbackFailure = fallbackFailure;
+
+    Object.setPrototypeOf(
+      this,
+      GeminiFallbackError.prototype
+    );
+  }
+}
+
+
+function isRecord(
+  value: unknown
+): value is Record<string, unknown> {
+  return (
+    typeof value === "object" &&
+    value !== null
+  );
+}
+
+
+function extractProviderError(error: unknown): {
+  httpStatus?: number;
+  providerStatus?: string;
+  message: string;
+} {
+  const errorObject = isRecord(error) ? error : {};
+
+  const rawMessage =
+    error instanceof Error
+      ? error.message
+      : String(error);
+
+  let parsed: unknown;
+
+  try {
+    parsed = JSON.parse(rawMessage);
+  } catch {
+    parsed = null;
+  }
+
+  const root = isRecord(parsed) ? parsed : {};
+
+  const providerError = isRecord(root.error)
+    ? root.error
+    : root;
+
+  const statusValue =
+    errorObject.status ??
+    providerError.code ??
+    root.code;
+
+  const httpStatus =
+    typeof statusValue === "number"
+      ? statusValue
+      : undefined;
+
+  const providerStatus =
+    typeof providerError.status === "string"
+      ? providerError.status
+      : undefined;
+
+  const message =
+    typeof providerError.message === "string"
+      ? providerError.message
+      : rawMessage;
+
+  return {
+    httpStatus,
+    providerStatus,
+    message,
+  };
+}
+
+
 export class GeminiService {
   private client: GoogleGenAI;
+  private groqApiKey: string;
 
-  constructor(apiKey: string) {
+  constructor(
+    apiKey: string,
+    groqApiKey = ""
+  ) {
     this.client = new GoogleGenAI({
       apiKey,
     });
+
+    this.groqApiKey = groqApiKey;
   }
+
+
+  // ------------------------------------------------
+  // COMMON GEMINI REQUEST HANDLER
+  // ------------------------------------------------
+
+  private async execute<T>(
+    operation: string,
+    model: string,
+    request: () => Promise<T>
+  ): Promise<T> {
+    try {
+      return await request();
+
+    } catch (error) {
+      if (error instanceof GeminiOperationError) {
+        throw error;
+      }
+
+      const details = extractProviderError(error);
+
+      const wrappedError = new GeminiOperationError(
+        operation,
+        model,
+        details
+      );
+
+      // Never log document contents or prompts here.
+      console.error(
+        "[Gemini] API request failed",
+        {
+          operation,
+          model,
+          httpStatus: details.httpStatus,
+          providerStatus: details.providerStatus,
+          message: details.message,
+        }
+      );
+
+      throw wrappedError;
+    }
+  }
+
+
+  // ------------------------------------------------
+  // EMBEDDING: SINGLE INPUT
+  // ------------------------------------------------
 
   async createEmbedding(text: string): Promise<number[]> {
-    const response = await this.client.models.embedContent({
-      model: EMBEDDING_MODEL,
-      contents: text,
-    });
+    return this.execute(
+      "query_embedding",
+      EMBEDDING_MODEL,
+      async () => {
+        const response =
+          await this.client.models.embedContent({
+            model: EMBEDDING_MODEL,
+            contents: text,
+          });
 
-    const embedding = response.embeddings?.[0]?.values;
+        const embedding =
+          response.embeddings?.[0]?.values;
 
-    if (!embedding) {
-      throw new Error("Failed to generate embedding.");
-    }
-
-    return embedding;
-  }
-
-
-  async createEmbeddings(texts: string[]): Promise<number[][]> {
-    const response = await this.client.models.embedContent({
-      model: EMBEDDING_MODEL,
-      contents: texts.map((text) => ({
-        parts: [{ text }],
-      })) as any,
-    });
-
-    const rawEmbeddings = response.embeddings;
-
-    if (!rawEmbeddings?.length) {
-      throw new Error("Failed to generate embeddings.");
-    }
-
-    const embeddings: number[][] = rawEmbeddings.map(
-      (embedding, index) => {
-        const values = embedding.values;
-
-        if (!values || values.length === 0) {
+        if (!embedding) {
           throw new Error(
-            `Embedding generation failed for input ${index}.`
+            "Gemini returned an empty query embedding."
           );
         }
 
-        return values;
+        return embedding;
+      }
+    );
+  }
+
+
+  // ------------------------------------------------
+  // EMBEDDING: BATCH INPUT
+  // ------------------------------------------------
+
+  async createEmbeddings(
+    texts: string[]
+  ): Promise<number[][]> {
+    return this.execute(
+      "document_embedding",
+      EMBEDDING_MODEL,
+      async () => {
+        const response =
+          await this.client.models.embedContent({
+            model: EMBEDDING_MODEL,
+            contents: texts.map((text) => ({
+              parts: [{ text }],
+            })) as any,
+          });
+
+        const rawEmbeddings = response.embeddings;
+
+        if (!rawEmbeddings?.length) {
+          throw new Error(
+            "Gemini returned empty document embeddings."
+          );
+        }
+
+        const embeddings: number[][] =
+          rawEmbeddings.map((embedding, index) => {
+            const values = embedding.values;
+
+            if (!values || values.length === 0) {
+              throw new Error(
+                `Missing embedding for input ${index}.`
+              );
+            }
+
+            return values;
+          });
+
+        if (embeddings.length !== texts.length) {
+          throw new Error(
+            `Embedding count mismatch: expected ${texts.length}, received ${embeddings.length}.`
+          );
+        }
+
+        return embeddings;
+      }
+    );
+  }
+
+
+  // ------------------------------------------------
+  // ANSWER GENERATION WITH AUTOMATIC FALLBACK
+  // ------------------------------------------------
+
+  private shouldFallback(
+    error: GeminiOperationError
+  ): boolean {
+    const retryableStatuses = [
+      404, // Model unavailable or not accessible
+      408, // Request timeout
+      429, // Rate limit / quota
+      500,
+      502,
+      503, // Temporary overload
+      504,
+    ];
+
+    if (
+      error.httpStatus !== undefined &&
+      retryableStatuses.includes(error.httpStatus)
+    ) {
+      return true;
+    }
+
+    const message = error.message.toLowerCase();
+
+    return (
+      message.includes("timeout") ||
+      message.includes("timed out") ||
+      message.includes("temporarily unavailable") ||
+      message.includes("fetch failed") ||
+      message.includes("network") ||
+      message.includes("empty answer")
+    );
+  }
+
+
+  private async generateWithModel(
+    prompt: string,
+    model: string
+  ): Promise<string> {
+    return this.execute(
+      "answer_generation",
+      model,
+      async () => {
+        const response =
+          await this.client.models.generateContent({
+            model,
+            contents: prompt,
+          });
+
+        const answer = response.text?.trim();
+
+        if (!answer) {
+          throw new Error(
+            "Gemini returned an empty answer."
+          );
+        }
+
+        return answer;
+      }
+    );
+  }
+
+
+  private async generateWithGroq(
+    prompt: string
+  ): Promise<string> {
+    const response = await fetch(
+      "https://api.groq.com/openai/v1/chat/completions",
+      {
+        method: "POST",
+
+        headers: {
+          "Content-Type": "application/json",
+          "Authorization": `Bearer ${this.groqApiKey}`,
+        },
+
+        body: JSON.stringify({
+          model: CHAT_FALLBACK_MODEL,
+
+          messages: [
+            {
+              role: "user",
+              content: prompt,
+            },
+          ],
+
+          temperature: 0.6,
+          max_completion_tokens: 8192,
+          stream: false,
+        }),
+
+        signal: AbortSignal.timeout(120000),
       }
     );
 
-    if (embeddings.length !== texts.length) {
-      throw new Error(
-        `Embedding count mismatch: expected ${texts.length}, received ${embeddings.length}.`
-      );
+    const data: unknown = await response.json();
+
+    if (!response.ok) {
+      const root =
+        typeof data === "object" && data !== null
+          ? data as Record<string, unknown>
+          : {};
+
+      const providerError =
+        typeof root.error === "object" && root.error !== null
+          ? root.error as Record<string, unknown>
+          : {};
+
+      const message =
+        typeof providerError.message === "string"
+          ? providerError.message
+          : `Groq API returned HTTP ${response.status}`;
+
+      throw {
+        provider: "Groq",
+        model: CHAT_FALLBACK_MODEL,
+        httpStatus: response.status,
+        providerStatus:
+          typeof providerError.code === "string"
+            ? providerError.code
+            : undefined,
+        message,
+      } satisfies FallbackProviderFailure;
     }
 
-    return embeddings;
+    const result = data as {
+      choices?: Array<{
+        message?: {
+          content?: string | null;
+        };
+      }>;
+    };
+
+    const answer =
+      result.choices?.[0]?.message?.content?.trim();
+
+    if (!answer) {
+      throw {
+        provider: "Groq",
+        model: CHAT_FALLBACK_MODEL,
+        message: "Groq returned an empty answer.",
+      } satisfies FallbackProviderFailure;
+    }
+
+    return answer;
   }
 
 
+  async generateAnswer(
+    prompt: string
+  ): Promise<GeneratedAnswer> {
 
-  async generateAnswer(prompt: string): Promise<string> {
-    const response = await this.client.models.generateContent({
-      model: CHAT_MODEL,
-      contents: prompt,
-    });
+    // Primary provider: Gemini
+    try {
+      const answer = await this.generateWithModel(
+        prompt,
+        CHAT_MODEL
+      );
 
-    return response.text ?? "";
+      return {
+        answer,
+
+        generation: {
+          primaryProvider: "Gemini",
+          primaryModel: CHAT_MODEL,
+          modelProvider: "Gemini",
+          modelUsed: CHAT_MODEL,
+          fallbackUsed: false,
+        },
+      };
+
+    } catch (error) {
+
+      if (!(error instanceof GeminiOperationError)) {
+        throw error;
+      }
+
+      const primaryFailure = error;
+
+      if (!this.shouldFallback(primaryFailure)) {
+        throw primaryFailure;
+      }
+
+      console.warn(
+        "[AI] Gemini primary model failed. Activating Groq fallback.",
+        {
+          primaryProvider: "Gemini",
+          primaryModel: CHAT_MODEL,
+          primaryStatus: primaryFailure.httpStatus,
+          fallbackProvider: "Groq",
+          fallbackModel: CHAT_FALLBACK_MODEL,
+        }
+      );
+
+      // Backup provider: Groq
+      try {
+        const answer = await this.generateWithGroq(prompt);
+
+        return {
+          answer,
+
+          generation: {
+            primaryProvider: "Gemini",
+            primaryModel: CHAT_MODEL,
+            modelProvider: "Groq",
+            modelUsed: CHAT_FALLBACK_MODEL,
+            fallbackUsed: true,
+            fallbackReason: {
+              httpStatus: primaryFailure.httpStatus,
+              providerStatus: primaryFailure.providerStatus,
+              message: primaryFailure.message,
+            },
+          },
+        };
+
+      } catch (fallbackError) {
+
+        const groqFailure =
+          fallbackError as FallbackProviderFailure;
+
+        console.error(
+          "[AI] Both answer providers failed.",
+          {
+            gemini: {
+              model: primaryFailure.model,
+              status: primaryFailure.httpStatus,
+              message: primaryFailure.message,
+            },
+
+            groq: groqFailure,
+          }
+        );
+
+        throw new GeminiFallbackError(
+          primaryFailure,
+          groqFailure
+        );
+      }
+    }
   }
+
+
+  // ------------------------------------------------
+  // IMAGE ANALYSIS
+  // ------------------------------------------------
 
   async analyzeImage(file: File): Promise<string> {
+    return this.execute(
+      "image_analysis",
+      CHAT_MODEL,
+      async () => {
+        const bytes = new Uint8Array(
+          await file.arrayBuffer()
+        );
 
-    const bytes = new Uint8Array(
-      await file.arrayBuffer()
+        const response =
+          await this.client.models.generateContent({
+            model: CHAT_MODEL,
+
+            contents: [
+              {
+                inlineData: {
+                  mimeType: file.type,
+                  data: uint8ArrayToBase64(bytes),
+                },
+              },
+              {
+                text: `
+You are preparing an image for a Retrieval-Augmented Generation system.
+
+Extract all useful information, including:
+
+- Visible text and OCR
+- Tables, charts, and graphs
+- Diagrams and flowcharts
+- UI components
+- Important numbers and labels
+- Captions and relationships
+
+Return only a structured textual description suitable for semantic search.
+`,
+              },
+            ],
+          });
+
+        return response.text ?? "";
+      }
     );
-
-    const response = await this.client.models.generateContent({
-      model: CHAT_MODEL,
-
-      contents: [
-        {
-          inlineData: {
-            mimeType: file.type,
-            data: uint8ArrayToBase64(bytes),
-          },
-        },
-
-        {
-          text: `
-                  You are preparing an image for a Retrieval-Augmented Generation (RAG) system.
-
-                  Extract all useful information.
-
-                  Include:
-
-                  - Visible text
-                  - OCR
-                  - Tables
-                  - Charts
-                  - Graphs
-                  - Diagrams
-                  - UI components
-                  - Flowcharts
-                  - Objects
-                  - Relationships
-                  - Important numbers
-                  - Labels
-                  - Captions
-
-                  Return only a structured textual description suitable for semantic search.
-                  `
-        }
-      ]
-    });
-
-    return response.text ?? "";
   }
 }

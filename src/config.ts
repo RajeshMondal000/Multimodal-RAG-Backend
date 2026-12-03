@@ -4,9 +4,13 @@ export const COLLECTION_NAME = "rag-pdf";
 
 export const VECTOR_SIZE = 3072;
 
-export const EMBEDDING_MODEL = "gemini-embedding-2";
+export const CHAT_MODEL: string = "gemini-3.1-flash-lite";
 
-export const CHAT_MODEL = "gemini-3.1-flash-lite";
+export const CHAT_FALLBACK_PROVIDER = "groq";
+
+export const CHAT_FALLBACK_MODEL: string = "qwen/qwen3.8-27b";
+
+export const EMBEDDING_MODEL = "gemini-embedding-2";
 
 export const TOP_K = 5;
 
